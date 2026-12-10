@@ -19,13 +19,40 @@ export type ExtractedKind =
   | 'tag'
   | 'analytic'
   | 'undertag'
-  | 'cite';
+  | 'cite'
+  /** A card body paragraph. Emitted only with `{ bodies: true }`. */
+  | 'body';
+
+/** One span of an item's text and how it looks in the document. Flags
+ *  are present only when set. `hl` is the OOXML highlight color name. */
+export interface ExtractedRun {
+  t: string;
+  hl?: string;
+  u?: true;
+  b?: true;
+  e?: true;
+  i?: true;
+}
 
 export interface ExtractedItem {
   kind: ExtractedKind;
   text: string;
   /** Opaque provenance token (see plugin-source-token.ts). */
   source: string;
+  /** With `{ rich: true }`: the text as formatted spans. The `t` fields
+   *  concatenate to exactly `text`. Absent when the item has no
+   *  formatting at all. */
+  runs?: ExtractedRun[];
+}
+
+/** Opt-ins for `extractSelection`. Both default off, which is the
+ *  original v1 behavior. */
+export interface ExtractOptions {
+  /** Attach `runs` (highlight, underline, bold, emphasis, italic). */
+  rich?: boolean;
+  /** Also emit card body paragraphs (kind `body`), and send the cite
+   *  line's full text instead of the short cite. */
+  bodies?: boolean;
 }
 
 export interface ExtractResult {
@@ -86,7 +113,7 @@ export interface PluginSettingsApi {
 
 export interface CardMirrorPluginApi {
   readonly appVersion: string;
-  extractSelection(): ExtractResult | ExtractError;
+  extractSelection(opts?: ExtractOptions): ExtractResult | ExtractError;
   jumpToSource(token: string): Promise<JumpResult>;
   flowApps(): Promise<FlowAppInfo[]>;
   flowPost(appId: string, route: string, body: unknown): Promise<FlowPostResult>;
@@ -120,14 +147,18 @@ export function createPluginApi(pluginId: string, deps: PluginApiDeps): CardMirr
   };
   return {
     appVersion: deps.appVersion,
-    extractSelection() {
+    extractSelection(opts) {
       const view = deps.getView();
       if (!view) return { ok: false, error: 'no-active-doc' };
       const ident = deps.getDocIdentity();
       if (!ident) return { ok: false, error: 'no-active-doc' };
       // Extract against the doc's current identity FIRST, so a failed
       // extraction never mints/stamps a docId onto a pristine file.
-      const res = extractSelection(view, { docId: ident.docId ?? '', docTitle: ident.docTitle });
+      const res = extractSelection(
+        view,
+        { docId: ident.docId ?? '', docTitle: ident.docTitle },
+        opts,
+      );
       if (!res.ok) return res;
       if (ident.docId) return res;
       // First-ever successful extraction on an unstamped doc: mint + stamp,
@@ -137,7 +168,7 @@ export function createPluginApi(pluginId: string, deps: PluginApiDeps): CardMirr
       // staleness risk.
       const docId = deps.ensureDocId();
       if (!docId) return { ok: false, error: 'no-active-doc' };
-      return extractSelection(view, { docId, docTitle: ident.docTitle });
+      return extractSelection(view, { docId, docTitle: ident.docTitle }, opts);
     },
     async jumpToSource(token) {
       const payload = parseSourceToken(token);

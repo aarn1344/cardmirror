@@ -209,3 +209,70 @@ describe('extractSelection', () => {
     expect(grazed?.text).toBe('Grazed heading');
   });
 });
+
+describe('extractSelection opt-ins: bodies and rich runs', () => {
+  const m = (name: string, attrs?: Record<string, unknown>) =>
+    schema.marks[name]!.create(attrs ?? null);
+  function cutCard(): PMNode {
+    return makeDoc([
+      card(
+        heading('tag', 'Warming causes extinction'),
+        citePara('Smith 24', ' - Prof at X'),
+        schema.nodes['card_body']!.create(null, [
+          schema.text('Scientists  agree that '),
+          schema.text('warming', [m('underline_mark'), m('highlight', { color: 'cyan' })]),
+          schema.text(' will '),
+          schema.text('end us', [m('emphasis_mark')]),
+        ]),
+        cardBody('All plain text here.'),
+      ),
+    ]);
+  }
+
+  it('is unchanged by default: no bodies, short cite, no runs', () => {
+    const doc = cutCard();
+    const res = extractSelection(fakeView(doc, posOf(doc, 'tag') + 2), IDENT);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.items.map((i) => i.kind)).toEqual(['tag', 'cite']);
+    expect(res.items[1]!.text).toBe('Smith 24');
+    expect(res.items.every((i) => i.runs === undefined)).toBe(true);
+  });
+
+  it('emits card bodies and the full cite line with bodies on', () => {
+    const doc = cutCard();
+    const res = extractSelection(fakeView(doc, posOf(doc, 'tag') + 2), IDENT, { bodies: true });
+    if (!res.ok) throw new Error(res.error);
+    expect(res.items.map((i) => i.kind)).toEqual(['tag', 'cite', 'body', 'body']);
+    expect(res.items[1]!.text).toBe('Smith 24 - Prof at X');
+    expect(res.items[2]!.text).toBe('Scientists agree that warming will end us');
+  });
+
+  it('attaches runs that spell the collapsed text exactly', () => {
+    const doc = cutCard();
+    const res = extractSelection(fakeView(doc, posOf(doc, 'tag') + 2), IDENT, {
+      bodies: true,
+      rich: true,
+    });
+    if (!res.ok) throw new Error(res.error);
+    const body = res.items[2]!;
+    expect(body.runs).toEqual([
+      { t: 'Scientists agree that ' },
+      { t: 'warming', u: true, hl: 'cyan' },
+      { t: ' will ' },
+      { t: 'end us', e: true },
+    ]);
+    expect(body.runs!.map((r) => r.t).join('')).toBe(body.text);
+    // The cite mark reads bold; the rest of the cite line is plain.
+    expect(res.items[1]!.runs).toEqual([{ t: 'Smith 24', b: true }, { t: ' - Prof at X' }]);
+    // Plain items carry no runs.
+    expect(res.items[0]!.runs).toBeUndefined();
+    expect(res.items[3]!.runs).toBeUndefined();
+  });
+
+  it('never emits loose paragraphs, even with bodies on', () => {
+    const doc = sampleDoc();
+    const res = extractSelection(fakeView(doc, 1, doc.content.size - 1), IDENT, { bodies: true });
+    if (!res.ok) throw new Error(res.error);
+    expect(res.items.some((i) => i.text === 'a loose paragraph')).toBe(false);
+  });
+});

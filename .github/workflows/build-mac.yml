@@ -1,0 +1,43 @@
+name: Build my Mac app
+
+# Builds an unsigned macOS CardMirror (universal) from this fork and
+# publishes the .dmg to a GitHub Release named "my-build". Runs on every push
+# to main, or by hand from the Actions tab.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm --prefix apps/desktop ci
+      - name: Bundle both macOS koffi arch binaries
+        run: |
+          KOFFI_VER=$(node -p "require('./apps/desktop/node_modules/koffi/package.json').version")
+          npm --prefix apps/desktop install --no-save --force \
+            "@koromix/koffi-darwin-x64@$KOFFI_VER" \
+            "@koromix/koffi-darwin-arm64@$KOFFI_VER"
+      - name: Build
+        run: npm --prefix apps/desktop run dist -- --mac dmg --publish never
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dmg=$(ls apps/desktop/release/*.dmg apps/desktop/dist/*.dmg 2>/dev/null | head -1)
+          if [ -z "$dmg" ]; then dmg=$(find apps/desktop -name '*.dmg' -not -path '*/node_modules/*' | head -1); fi
+          gh release delete my-build --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create my-build "$dmg" --repo "$GITHUB_REPOSITORY" \
+            --title "My CardMirror build" --notes "CardMirror that can send full highlighted cards to ebb." \
+            --target "$GITHUB_SHA"

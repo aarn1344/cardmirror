@@ -261,13 +261,30 @@ export type ExtractedKind =
   | 'tag'
   | 'analytic'
   | 'undertag'
-  | 'cite';
+  | 'cite'
+  | 'body'; // only with { bodies: true }
+
+export interface ExtractedRun {
+  t: string;
+  hl?: string; // OOXML highlight color name
+  u?: true;    // underline
+  b?: true;    // bold (cite-marked text reads bold)
+  e?: true;    // emphasis
+  i?: true;    // italic
+}
 
 export interface ExtractedItem {
   kind: ExtractedKind;
   text: string;
   /** Opaque provenance token (see plugin-source-token.ts). */
   source: string;
+  /** Only with { rich: true }, and only when the item has formatting. */
+  runs?: ExtractedRun[];
+}
+
+export interface ExtractOptions {
+  rich?: boolean;
+  bodies?: boolean;
 }
 
 export interface ExtractResult {
@@ -314,7 +331,7 @@ export interface PluginSettingsApi {
 
 export interface CardMirrorPluginApi {
   readonly appVersion: string;
-  extractSelection(): ExtractResult | ExtractError;
+  extractSelection(opts?: ExtractOptions): ExtractResult | ExtractError;
   jumpToSource(token: string): Promise<JumpResult>;
   flowApps(): Promise<FlowAppInfo[]>;
   flowPost(appId: string, route: string, body: unknown): Promise<FlowPostResult>;
@@ -378,8 +395,17 @@ The item rules, in document order:
 - Cite paragraphs emit the short cite only, with kind `cite`.
 - Undertags always emit, with kind `undertag`. The plugin decides what
   to do with them: skip, treat as header, or treat as extension.
-- Card bodies and loose paragraphs never emit. This rule is deliberate
-  and has no override.
+- By default, card bodies and loose paragraphs never emit.
+- `{ bodies: true }` opts in to card bodies: each `card_body`
+  paragraph emits with kind `body`, and cite paragraphs emit their
+  full line instead of the short cite. Loose paragraphs still never
+  emit.
+- `{ rich: true }` attaches `runs` to each item that has formatting.
+  The runs' `t` fields concatenate to exactly the item's `text` (the
+  same whitespace collapsing applies). Without `bodies`, the short
+  cite carries no runs. A flowing app forwards `runs` on the item in
+  its `/flow` body; ebb draws them as a highlighted card in one cell,
+  and an older ebb ignores them.
 - Whitespace in each item collapses to single spaces. Empty items are
   dropped.
 

@@ -1,8 +1,10 @@
 // src/editor/plugin-extract.ts
 /**
  * Plugin extraction - the core-owned, opinionated "what leaves the doc"
- * step of send-to-flow. Emits typed heading-like items only. Card
- * bodies and loose paragraphs NEVER emit (spec rule, no override).
+ * step of send-to-flow. By default emits typed heading-like items only:
+ * card bodies and loose paragraphs do not emit. A plugin that flows whole
+ * cards opts in with `{ bodies: true }` (card bodies, never loose
+ * paragraphs) and `{ rich: true }` (formatting runs per item).
  * Undertags always emit; the plugin decides what to do with them.
  */
 import type { EditorView } from 'prosemirror-view';
@@ -21,11 +23,14 @@ import type {
   ExtractError,
   ExtractedItem,
   ExtractedKind,
+  ExtractedRun,
+  ExtractOptions,
 } from './plugin-api.js';
 
 export function extractSelection(
   view: EditorView,
   ident: { docId: string; docTitle: string },
+  opts: ExtractOptions = {},
 ): ExtractResult | ExtractError {
   const { doc } = view.state;
   const sel = view.state.selection;
@@ -40,7 +45,7 @@ export function extractSelection(
     from = sel.from;
     to = sel.to;
   }
-  const items = collectItems(doc, from, to, ident);
+  const items = collectItems(doc, from, to, ident, opts);
   if (items.length === 0) return { ok: false, error: 'empty-selection' };
   return { ok: true, docId: ident.docId, docTitle: ident.docTitle, items };
 }
@@ -82,6 +87,7 @@ function collectItems(
   from: number,
   to: number,
   ident: { docId: string; docTitle: string },
+  opts: ExtractOptions,
 ): ExtractedItem[] {
   const items: ExtractedItem[] = [];
   let lastHeadingId = governingHeadingId(doc, from);
@@ -101,6 +107,9 @@ function collectItems(
     const type = node.type.name;
     let kind: ExtractedKind | null = null;
     let text = '';
+    // Whether `text` is the node's whole text, which is when its runs
+    // can be read straight off the node. The short cite is not.
+    let whole = true;
     if (type in TYPE_TO_LEVEL) {
       kind = type as ExtractedKind;
       text = node.textContent;
@@ -111,11 +120,20 @@ function collectItems(
       text = node.textContent;
     } else if (type === 'cite_paragraph') {
       kind = 'cite';
-      text = collectCiteText(node);
+      if (opts.bodies) {
+        text = node.textContent;
+      } else {
+        text = collectCiteText(node);
+        whole = false;
+      }
+    } else if (type === 'card_body' && opts.bodies) {
+      kind = 'body';
+      text = node.textContent;
     }
-    if (!kind) return false; // card_body / paragraph: never emitted
+    if (!kind) return false; // card_body (unless opted in) / paragraph
     const clean = text.replace(/\s+/g, ' ').trim();
     if (!clean) return false;
+    const runs = opts.rich && whole ? textblockRuns(node) : undefined;
     const contentFrom = pos + 1;
     const contentTo = pos + node.nodeSize - 1;
     const anchor = contentTo > contentFrom ? buildDescriptor(contentFrom, contentTo) : null;
@@ -128,8 +146,88 @@ function collectItems(
         headingId: lastHeadingId,
         anchor,
       }),
+      ...(runs ? { runs } : {}),
     });
     return false;
   });
   return items;
+}
+
+/** How one text node looks, as run flags. */
+function lookOf(node: PMNode): Omit<ExtractedRun, 't'> {
+  const look: Omit<ExtractedRun, 't'> = {};
+  let bold = false;
+  let boldOff = false;
+  for (const mark of node.marks) {
+    switch (mark.type.name) {
+      case 'highlight': {
+        const color = mark.attrs['color'];
+        if (typeof color === 'string' && color && color !== 'none') look.hl = color;
+        break;
+      }
+      case 'underline_mark':
+      case 'underline_direct':
+        look.u = true;
+        break;
+      case 'emphasis_mark':
+        look.e = true;
+        break;
+      case 'cite_mark':
+      case 'bold':
+        bold = true;
+        break;
+      case 'bold_off':
+        boldOff = true;
+        break;
+      case 'italic':
+        look.i = true;
+        break;
+    }
+  }
+  if (bold && !boldOff) look.b = true;
+  return look;
+}
+
+function sameLook(a: Omit<ExtractedRun, 't'>, b: Omit<ExtractedRun, 't'>): boolean {
+  return a.hl === b.hl && a.u === b.u && a.b === b.b && a.e === b.e && a.i === b.i;
+}
+
+/**
+ * A textblock's text as formatted runs, with whitespace collapsed and
+ * trimmed exactly as the item's `text` is, so the runs' `t` fields
+ * concatenate to that text. Undefined when nothing in it is formatted:
+ * a plain item carries no runs.
+ */
+export function textblockRuns(node: PMNode): ExtractedRun[] | undefined {
+  const runs: ExtractedRun[] = [];
+  // Collapse whitespace across run boundaries: a space is written only
+  // once, and only before the next non-space character, which also
+  // trims both ends.
+  let pendingSpace: Omit<ExtractedRun, 't'> | null = null;
+  let started = false;
+  const push = (ch: string, look: Omit<ExtractedRun, 't'>): void => {
+    const last = runs[runs.length - 1];
+    if (last && sameLook(last, look)) last.t += ch;
+    else runs.push({ t: ch, ...look });
+  };
+  node.descendants((child) => {
+    if (!child.isText) return true;
+    const look = lookOf(child);
+    for (const ch of child.text ?? '') {
+      if (/\s/.test(ch)) {
+        // A space between two words keeps the look of the run it sat in.
+        if (started && !pendingSpace) pendingSpace = look;
+        continue;
+      }
+      if (pendingSpace) {
+        push(' ', pendingSpace);
+        pendingSpace = null;
+      }
+      push(ch, look);
+      started = true;
+    }
+    return false;
+  });
+  if (!runs.some((r) => r.hl || r.u || r.b || r.e || r.i)) return undefined;
+  return runs;
 }
